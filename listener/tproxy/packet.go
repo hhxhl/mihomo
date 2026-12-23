@@ -15,6 +15,7 @@ import (
 type packet struct {
 	pc        net.PacketConn
 	lAddr     netip.AddrPort
+	origDst   netip.AddrPort // SOCKS wire addresses cannot carry an IPv6 zone.
 	buf       []byte
 	tunnel    C.Tunnel
 	additions []inbound.Addition
@@ -24,10 +25,25 @@ func (c *packet) Data() []byte {
 	return c.buf
 }
 
+// replySource restores the scope only for the matching original endpoint.
+// Do not rewrite an unrelated reply or pass a zone through the proxy protocol.
+func (c *packet) replySource(src netip.AddrPort) netip.AddrPort {
+	ip := src.Addr()
+	if !ip.Is6() || !ip.IsLinkLocalUnicast() || ip.Zone() != "" ||
+		src.Port() != c.origDst.Port() || ip != c.origDst.Addr().WithZone("") {
+		return src
+	}
+	zone := c.origDst.Addr().Zone()
+	if zone == "" && c.lAddr.Addr().Is6() && c.lAddr.Addr().IsLinkLocalUnicast() {
+		zone = c.lAddr.Addr().Zone()
+	}
+	return netip.AddrPortFrom(ip.WithZone(zone), src.Port())
+}
+
 // WriteBack opens a new socket binding `addr` to write UDP packet back
 func (c *packet) WriteBack(b []byte, addr net.Addr) (n int, err error) {
 	rAddr := addr.(*net.UDPAddr).AddrPort() // tunnel's handleUDPToLocal will ensure addr is *net.UDPAddr
-	tc, err := createOrGetLocalConn(rAddr, c.lAddr, c.tunnel, c.additions...)
+	tc, err := createOrGetLocalConn(c.replySource(rAddr), c.lAddr, c.tunnel, c.additions...)
 	if err != nil {
 		return
 	}

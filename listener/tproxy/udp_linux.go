@@ -51,11 +51,11 @@ func dialUDP(network string, lAddr, rAddr netip.AddrPort) (uc *net.UDPConn, err 
 	}
 
 	if err = syscall.Bind(fd, lSockAddr); err != nil {
-		return nil, err
+		return nil, os.NewSyscallError("bind", err)
 	}
 
 	if err = syscall.Connect(fd, rSockAddr); err != nil {
-		return nil, err
+		return nil, os.NewSyscallError("connect", err)
 	}
 
 	fdFile := os.NewFile(uintptr(fd), fmt.Sprintf("net-udp-dial-%s", rAddr.String()))
@@ -74,9 +74,20 @@ func udpAddrToSockAddr(addr netip.AddrPort) (syscall.Sockaddr, error) {
 		return &syscall.SockaddrInet4{Addr: addr.Addr().As4(), Port: int(addr.Port())}, nil
 	}
 
-	zoneID, err := strconv.ParseUint(addr.Addr().Zone(), 10, 32)
-	if err != nil {
-		zoneID = 0
+	var zoneID uint64
+	if zone := addr.Addr().Zone(); zone != "" {
+		var err error
+		zoneID, err = strconv.ParseUint(zone, 10, 32)
+		if err != nil {
+			iface, err := net.InterfaceByName(zone)
+			if err != nil {
+				return nil, fmt.Errorf("tproxy: interface %q: %w", zone, err)
+			}
+			zoneID = uint64(iface.Index)
+		}
+	}
+	if addr.Addr().IsLinkLocalUnicast() && zoneID == 0 {
+		return nil, fmt.Errorf("tproxy: missing IPv6 scope for %s", addr)
 	}
 
 	return &syscall.SockaddrInet6{Addr: addr.Addr().As16(), Port: int(addr.Port()), ZoneId: uint32(zoneID)}, nil
@@ -122,7 +133,11 @@ func getOrigDst(oob []byte) (netip.AddrPort, error) {
 	case *unix.SockaddrInet4:
 		rAddr = netip.AddrPortFrom(netip.AddrFrom4(v.Addr), uint16(v.Port))
 	case *unix.SockaddrInet6:
-		rAddr = netip.AddrPortFrom(netip.AddrFrom16(v.Addr), uint16(v.Port))
+		ip := netip.AddrFrom16(v.Addr)
+		if ip.IsLinkLocalUnicast() && v.ZoneId != 0 {
+			ip = ip.WithZone(strconv.FormatUint(uint64(v.ZoneId), 10))
+		}
+		rAddr = netip.AddrPortFrom(ip, uint16(v.Port))
 	default:
 		return netip.AddrPort{}, fmt.Errorf("unsupported address type: %T", v)
 	}

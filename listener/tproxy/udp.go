@@ -101,6 +101,7 @@ func handlePacketConn(pc net.PacketConn, tunnel C.Tunnel, buf []byte, lAddr, rAd
 	pkt := &packet{
 		pc:        pc,
 		lAddr:     lAddr,
+		origDst:   rAddr,
 		buf:       buf,
 		tunnel:    tunnel,
 		additions: additions,
