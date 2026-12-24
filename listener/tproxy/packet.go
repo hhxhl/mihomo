@@ -2,7 +2,6 @@ package tproxy
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 
@@ -71,38 +70,13 @@ func (c *packet) InAddr() net.Addr {
 func createOrGetLocalConn(rAddr, lAddr netip.AddrPort, tunnel C.Tunnel, additions ...inbound.Addition) (*net.UDPConn, error) {
 	remote := rAddr.String()
 	local := lAddr.String()
-	natTable := tunnel.NatTable()
-	localConn := natTable.GetForLocalConn(local, remote)
-	// localConn not exist
-	if localConn == nil {
-		cond, loaded := natTable.GetOrCreateLockForLocalConn(local, remote)
-		if loaded {
-			cond.L.Lock()
-			cond.Wait()
-			// we should get localConn here
-			localConn = natTable.GetForLocalConn(local, remote)
-			if localConn == nil {
-				return nil, fmt.Errorf("localConn is nil, nat entry not exist")
-			}
-			cond.L.Unlock()
-		} else {
-			if cond == nil {
-				return nil, fmt.Errorf("cond is nil, nat entry not exist")
-			}
-			defer func() {
-				natTable.DeleteLockForLocalConn(local, remote)
-				cond.Broadcast()
-			}()
-			conn, err := listenLocalConn(rAddr, lAddr, tunnel, additions...)
-			if err != nil {
-				log.Errorln("listenLocalConn failed with error: %s, packet loss (rAddr[%T]=%s lAddr[%T]=%s)", err.Error(), rAddr, remote, lAddr, local)
-				return nil, err
-			}
-			natTable.AddForLocalConn(local, remote, conn)
-			localConn = conn
+	return tunnel.NatTable().GetOrCreateLocalConn(local, remote, func() (*net.UDPConn, error) {
+		conn, err := listenLocalConn(rAddr, lAddr, tunnel, additions...)
+		if err != nil {
+			log.Errorln("listenLocalConn failed with error: %s, packet loss (rAddr[%T]=%s lAddr[%T]=%s)", err.Error(), rAddr, remote, lAddr, local)
 		}
-	}
-	return localConn, nil
+		return conn, err
+	})
 }
 
 // this function listen at rAddr

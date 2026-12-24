@@ -1,11 +1,12 @@
 package nat
 
 import (
+	"errors"
 	"net"
-	"sync"
 
 	"github.com/metacubex/mihomo/common/xsync"
 	C "github.com/metacubex/mihomo/constant"
+	"golang.org/x/sync/singleflight"
 )
 
 type Table struct {
@@ -15,7 +16,7 @@ type Table struct {
 type entry struct {
 	PacketSender    C.PacketSender
 	LocalUDPConnMap xsync.Map[string, *net.UDPConn]
-	LocalLockMap    xsync.Map[string, *sync.Cond]
+	localCreates    singleflight.Group
 }
 
 func (t *Table) GetOrCreate(key string, maker func() C.PacketSender) (C.PacketSender, bool) {
@@ -60,13 +61,39 @@ func (t *Table) RangeForLocalConn(lAddr string, f func(key string, value *net.UD
 	entry.LocalUDPConnMap.Range(f)
 }
 
-func (t *Table) GetOrCreateLockForLocalConn(lAddr, key string) (*sync.Cond, bool) {
-	entry, loaded := t.getEntry(lAddr)
-	if !loaded {
-		return nil, false
+var errEntryGone = errors.New("local UDP NAT entry no longer exists")
+
+// GetOrCreateLocalConn shares one in-flight open per remote within this NAT
+// entry. Failed opens are not cached, and a replacement entry never joins one.
+func (t *Table) GetOrCreateLocalConn(lAddr, rAddr string, create func() (*net.UDPConn, error)) (*net.UDPConn, error) {
+	e, ok := t.getEntry(lAddr)
+	if !ok {
+		return nil, errEntryGone
 	}
-	item, loaded := entry.LocalLockMap.LoadOrStoreFn(key, makeLock)
-	return item, loaded
+	if conn, ok := e.LocalUDPConnMap.Load(rAddr); ok {
+		return conn, nil
+	}
+	result, err, _ := e.localCreates.Do(rAddr, func() (any, error) {
+		// A previous flight may have completed after the fast-path lookup.
+		if conn, ok := e.LocalUDPConnMap.Load(rAddr); ok {
+			return conn, nil
+		}
+		conn, err := create()
+		if err != nil {
+			return nil, err
+		}
+		e.LocalUDPConnMap.Store(rAddr, conn)
+		if current, _ := t.getEntry(lAddr); current != e {
+			e.LocalUDPConnMap.Delete(rAddr)
+			_ = conn.Close()
+			return nil, errEntryGone
+		}
+		return conn, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.(*net.UDPConn), nil
 }
 
 func (t *Table) DeleteForLocalConn(lAddr, key string) {
@@ -77,20 +104,8 @@ func (t *Table) DeleteForLocalConn(lAddr, key string) {
 	entry.LocalUDPConnMap.Delete(key)
 }
 
-func (t *Table) DeleteLockForLocalConn(lAddr, key string) {
-	entry, loaded := t.getEntry(lAddr)
-	if !loaded {
-		return
-	}
-	entry.LocalLockMap.Delete(key)
-}
-
 func (t *Table) getEntry(key string) (*entry, bool) {
 	return t.mapping.Load(key)
-}
-
-func makeLock() *sync.Cond {
-	return sync.NewCond(&sync.Mutex{})
 }
 
 // New return *Cache

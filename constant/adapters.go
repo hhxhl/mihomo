@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"sync"
 	"time"
 
 	N "github.com/metacubex/mihomo/common/net"
@@ -349,9 +348,7 @@ type NatTable interface {
 
 	RangeForLocalConn(lAddr string, f func(key string, value *net.UDPConn) bool)
 
-	GetOrCreateLockForLocalConn(lAddr string, key string) (*sync.Cond, bool)
+	GetOrCreateLocalConn(lAddr, rAddr string, create func() (*net.UDPConn, error)) (*net.UDPConn, error)
 
 	DeleteForLocalConn(lAddr, key string)
-
-	DeleteLockForLocalConn(lAddr, key string)
 }
